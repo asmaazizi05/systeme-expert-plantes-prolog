@@ -60,6 +60,8 @@ def message_traitement_vide(type_probleme, mode):
 def _t(texte):
     """Texte sûr pour reportlab : jeu de caractères Windows-1252 + échappement XML."""
     s = str(texte).replace("\u202f", " ").replace("\u00a0", " ")
+    for a, b in (("≥", ">="), ("≤", "<="), ("→", "->"), ("≈", "~")):
+        s = s.replace(a, b)
     s = s.encode("cp1252", errors="replace").decode("cp1252")
     return escape(s)
 
@@ -82,13 +84,14 @@ def _pied_de_page(canvas, doc):
     canvas.restoreState()
 
 
-def generer_fiche(rep, organe_nom, symptomes, conditions, mode, culture="Tomate"):
+def generer_fiche(rep, organe_nom, symptomes, conditions, mode, culture="Tomate", meteo=None):
     """
     rep         : réponse de bridge.diagnostiquer(...)
     organe_nom  : nom affichable de l'organe
     symptomes   : libellés des symptômes cochés
     conditions  : libellés des conditions confirmées (réponse « Oui »)
     mode        : 'biologique' ou 'conventionnel'
+    meteo       : None ou {'ville': ..., 'lignes': [textes]} (météo des 7 derniers jours)
     Retourne le PDF sous forme de bytes.
     """
     if not DISPONIBLE:
@@ -100,9 +103,9 @@ def generer_fiche(rep, organe_nom, symptomes, conditions, mode, culture="Tomate"
     titre = ParagraphStyle("t", parent=normal, fontName="Helvetica-Bold", fontSize=19, leading=23,
                            textColor=colors.HexColor(VERT), spaceAfter=2)
     h2 = ParagraphStyle("h2", parent=normal, fontName="Helvetica-Bold", fontSize=12.5, leading=16,
-                        textColor=colors.HexColor(VERT), spaceBefore=12, spaceAfter=4)
+                        textColor=colors.HexColor(VERT), spaceBefore=12, spaceAfter=4, keepWithNext=1)
     h3 = ParagraphStyle("h3", parent=normal, fontName="Helvetica-Bold", fontSize=11, leading=14,
-                        spaceBefore=3, spaceAfter=2)
+                        spaceBefore=3, spaceAfter=2, keepWithNext=1)
     puce = ParagraphStyle("b", parent=normal, leftIndent=14, bulletIndent=4, spaceAfter=1.5)
     alerte = ParagraphStyle("a", parent=normal, backColor=colors.HexColor("#FFF4E5"),
                             borderPadding=(5, 6, 5, 6), spaceBefore=4, spaceAfter=6)
@@ -142,6 +145,12 @@ def generer_fiche(rep, organe_nom, symptomes, conditions, mode, culture="Tomate"
     histoire.append(Spacer(1, 3))
     histoire.append(Paragraph("<b>Conditions confirmées :</b>", normal))
     histoire += puces(conditions, "Aucune condition confirmée.")
+
+    if meteo:
+        histoire.append(Paragraph(_t(f"Contexte météo - {meteo['ville']} (7 derniers jours)"), h2))
+        histoire += puces(meteo["lignes"])
+        histoire.append(Paragraph(_t("Données : Open-Meteo.com. Réponses pré-remplies à partir de "
+                                     "seuils estimés, modifiables par l'utilisateur."), petit))
 
     # --- résumé des hypothèses
     hyp = rep.get("hypotheses", [])
@@ -190,7 +199,7 @@ def generer_fiche(rep, organe_nom, symptomes, conditions, mode, culture="Tomate"
             if h["a_verifier"]:
                 bloc.append(Paragraph("À vérifier pour confirmer", h3))
                 bloc += puces(h["a_verifier"])
-            histoire.append(KeepTogether(bloc))   # une hypothèse = un bloc (pas coupé entre 2 pages)
+            histoire += bloc   # les titres restent avec leur contenu (keepWithNext)
 
     # --- alertes
     for m in rep.get("avertissements", []):

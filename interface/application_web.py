@@ -14,6 +14,7 @@ import streamlit as st
 
 import bridge
 import fiche_pdf
+import meteo
 from fiche_pdf import MESSAGE_INCERTAIN, PRECAUTION_BIO, PRECAUTIONS, niveau
 
 st.set_page_config(page_title="Diagnostic tomate", page_icon="🍅", layout="centered")
@@ -28,6 +29,7 @@ def init_etat():
     st.session_state.setdefault("organe", None)
     st.session_state.setdefault("symptomes", [])
     st.session_state.setdefault("conditions", [])
+    st.session_state.setdefault("meteo_resume", None)
 
 
 def aller(etape):
@@ -47,6 +49,11 @@ def charger_organes():
 @st.cache_data(show_spinner=False)
 def charger_symptomes(organe):
     return bridge.symptomes(organe)
+
+
+@st.cache_data(show_spinner="Récupération de la météo…", ttl=3600)
+def charger_meteo(ville):
+    return meteo.resumer(meteo.telecharger(ville))
 
 
 @st.cache_data(show_spinner=False)
@@ -123,19 +130,55 @@ def etape_symptomes():
             st.rerun()
 
 
+def bloc_meteo():
+    """Météo facultative : retourne {condition: (vrai/faux, explication)} ou {}."""
+    st.markdown("**🌦️ Météo automatique (facultatif)**")
+    actif = st.toggle("Remplir les réponses avec la météo des 7 derniers jours", key="meteo_actif")
+    if not actif:
+        st.session_state["meteo_resume"] = None
+        return {}, "manuel"
+    ville = st.selectbox("Ville ou région la plus proche de votre parcelle", list(meteo.VILLES),
+                         key="meteo_ville")
+    try:
+        r = charger_meteo(ville)
+    except meteo.ErreurMeteo as e:
+        st.warning(f"{e} Répondez aux questions manuellement.")
+        st.session_state["meteo_resume"] = None
+        return {}, "manuel"
+    colonnes = st.columns(4)
+    colonnes[0].metric("Température moy.", f"{r['t_moy']} °C")
+    colonnes[1].metric("Humidité moy.", f"{r['hr_moy']} %")
+    colonnes[2].metric("Pluie (7 j)", f"{r['pluie_mm']} mm")
+    colonnes[3].metric("Heures HR ≥ 90 %", f"{r['heures_hr90']} h")
+    st.caption("Données : Open-Meteo.com. Les réponses ci-dessous sont **pré-remplies** et "
+               "modifiables ; les seuils utilisés sont des estimations.")
+    st.session_state["meteo_resume"] = {"ville": ville, "lignes": meteo.lignes_resume(r)}
+    return meteo.conditions_deduites(r), ville
+
+
 def etape_questions():
     organe = st.session_state["organe"]
     st.subheader("3. Quelques questions pour affiner")
-    questions = bridge.questions(organe, st.session_state["symptomes"])
+    questions = charger_questions(organe, tuple(st.session_state["symptomes"]))
+
+    deduites, cle_meteo = bloc_meteo()
+    st.divider()
 
     OPTIONS = ["Oui", "Non", "Je ne sais pas"]
     reponses = {}
     if not questions:
         st.write("Aucune question supplémentaire pour ces symptômes.")
     for qid, texte in questions:
-        defaut = "Oui" if qid in st.session_state["conditions"] else "Je ne sais pas"
+        if qid in st.session_state["conditions"]:
+            defaut = "Oui"
+        elif qid in deduites:
+            defaut = "Oui" if deduites[qid][0] else "Non"
+        else:
+            defaut = "Je ne sais pas"
         reponses[qid] = st.radio(texte, OPTIONS, index=OPTIONS.index(defaut),
-                                 horizontal=True, key=f"q_{qid}")
+                                 horizontal=True, key=f"q_{qid}_{cle_meteo}")
+        if qid in deduites:
+            st.caption(f"🌦️ Météo : {deduites[qid][1]}")
 
     col1, col2 = st.columns(2)
     if col1.button("← Retour"):
@@ -206,6 +249,7 @@ def proposer_pdf(rep):
         conditions=[questions.get(cid, cid).replace("Situation observée : ", "").rstrip(" ?")
                     for cid in st.session_state["conditions"]],
         mode=st.session_state["mode"],
+        meteo=st.session_state.get("meteo_resume"),
     )
     st.download_button(
         "📄 Télécharger la fiche de diagnostic (PDF)",
